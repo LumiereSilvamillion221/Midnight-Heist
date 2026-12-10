@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.*
@@ -258,7 +259,7 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
 
 @Composable fun App(){
  val ctx=LocalContext.current;val scope=rememberCoroutineScope();var sheet by remember{mutableIntStateOf(0)}
- val loader=remember{ImageLoader.Builder(ctx).components{add(SvgDecoder.Factory())}.build()};val hz=rememberHazeState()
+ val loader=remember{ImageLoader.Builder(ctx).components{add(SvgDecoder.Factory())}.build()};val hz=remember{HazeState()}
  val g=S.game;val rv=S.rev;val view=LocalView.current
  LaunchedEffect(S.busy){view.keepScreenOn=S.busy}
  fun go(p:Int){val n=g?.moves?.size?:0;val q=p.coerceIn(0,n);val old=S.ply;S.ply=q;if(g!=null&&q==old+1)snd(ctx,g.sans[q-1])}
