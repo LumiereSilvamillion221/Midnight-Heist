@@ -34,15 +34,29 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import dev.chrisbanes.haze.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.kalab.chess.enginesupport.ChessEngine
+import java.io.File
+import kotlin.concurrent.thread
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.SvgDecoder
 import kotlinx.coroutines.*
 import kotlin.math.*
 
+data class Var(val base:Int,val moves:List<Mv>,val sans:List<String>,val pos:List<Pos>,val ids:List<IntArray>,val i:Int)
+class LiveView(val fen:String,val lines:Map<Int,Line>,val depth:Int)
 object S{
  var game by mutableStateOf<Game?>(null);var ply by mutableIntStateOf(0);var rev by mutableStateOf<Review?>(null)
  var busy by mutableStateOf(false);var prog by mutableFloatStateOf(0f);var err by mutableStateOf<String?>(null);var flip by mutableStateOf(false)
+ var v by mutableStateOf<Var?>(null);var am by mutableStateOf(false);var sel by mutableIntStateOf(-1);var promo by mutableStateOf<Pair<Int,Int>?>(null)
+ var lv by mutableStateOf<LiveView?>(null);var playing by mutableStateOf(false);var noAnim by mutableStateOf(false)
+ fun pos(g:Game):Pos{val x=v;return if(x!=null)x.pos[x.i] else g.pos[ply]}
+ fun ids(g:Game):IntArray{val x=v;return if(x!=null)x.ids[x.i] else g.ids[ply]}
+ fun last(g:Game):Mv?{val x=v;return if(x!=null)(if(x.i>0)x.moves[x.i-1] else null) else if(ply>0)g.moves[ply-1] else null}
 }
 
 val CL=mapOf("brilliant" to Triple("!!",0xFF1BACA6,"Brilliant"),"great" to Triple("!",0xFF5C8BB0,"Great"),"best" to Triple("★",0xFF96BC4B,"Best"),
@@ -97,18 +111,27 @@ class MainActivity:ComponentActivity(){
  }
 }
 
-@Composable fun BoardView(g:Game,ply:Int,flip:Boolean,loader:ImageLoader,rv:Review?,mod:Modifier,go:(Int)->Unit){
- val p=g.pos[ply];val ids=g.ids[ply];val last=if(ply>0)g.moves[ply-1] else null;val th=TH[Cfg.theme]?:TH.getValue("green");val tm=rememberTextMeasurer()
- val r0=if(ply>0)rv?.mv?.get(ply-1) else null;val bm=r0?.let{CL[it.cls]}
+@Composable fun BoardView(pos:Pos,ids:IntArray,last:Mv?,flip:Boolean,loader:ImageLoader,r0:MoveReview?,larrow:String?,sel:Int,dests:Set<Int>,promo:Boolean,inter:Boolean,snap:Boolean,mod:Modifier,
+ onSwipe:(Int)->Unit,onTap:(Int)->Unit,onPick:(Int)->Unit,onDrop:(Int,Int)->Unit,onPromo:(Int)->Unit){
+ val th=TH[Cfg.theme]?:TH.getValue("green");val tm=rememberTextMeasurer();val bm=r0?.let{CL[it.cls]}
  val bad=setOf("inaccuracy","mistake","miss","blunder")
- val ar=r0?.best?.takeIf{it.length>=4&&r0.cls in (if(Cfg.arrow=="all")bad+setOf("excellent","good") else if(Cfg.arrow=="bad")bad else emptySet())}
- BoxWithConstraints(mod.clip(RoundedCornerShape(18.dp)).pointerInput(ply){
-  var acc=0f;detectHorizontalDragGestures(onDragStart={acc=0f},onDragEnd={if(acc<-80)go(ply+1) else if(acc>80)go(ply-1)}){_,d->acc+=d}}){
+ val ar=larrow?:r0?.best?.takeIf{it.length>=4&&r0.cls in (if(Cfg.arrow=="all")bad+setOf("excellent","good") else if(Cfg.arrow=="bad")bad else emptySet())}
+ val arCol=if(larrow!=null)Color(0xD93B82F6) else Color(0xD981B64C)
+ var df by remember{mutableIntStateOf(-1)};var dp by remember{mutableStateOf<Offset?>(null)}
+ fun sqAt(o:Offset,w:Float):Int?{val dc=(o.x/w).toInt();val dr=(o.y/w).toInt();if(o.x<0||o.y<0||dc>7||dr>7)return null;return (if(flip)7-dr else dr)*8+(if(flip)7-dc else dc)}
+ val mine={s:Int->pos.b[s]!=0&&((pos.b[s] shr 3)==0)==pos.wtm}
+ val gm=if(inter)Modifier.pointerInput(pos,flip){detectTapGestures{o->sqAt(o,size.width/8f)?.let(onTap)}}
+  .pointerInput(pos,flip){detectDragGestures(
+   onDragStart={o->val s=sqAt(o,size.width/8f);if(s!=null&&mine(s)){df=s;dp=o;onPick(s)}},
+   onDragEnd={val t=dp?.let{sqAt(it,size.width/8f)};val f=df;df=-1;dp=null;if(f>=0&&t!=null&&t!=f)onDrop(f,t)},
+   onDragCancel={df=-1;dp=null},onDrag={ch,_->if(df>=0)dp=ch.position})}
+  else Modifier.pointerInput(pos){var acc=0f;detectHorizontalDragGestures(onDragStart={acc=0f},onDragEnd={if(acc<-80)onSwipe(1) else if(acc>80)onSwipe(-1)}){_,d->acc+=d}}
+ BoxWithConstraints(mod.clip(RoundedCornerShape(18.dp)).then(gm)){
   val sq=maxWidth/8;val px=constraints.maxWidth/8f
   Canvas(Modifier.fillMaxSize()){
    for(dr in 0..7)for(dc in 0..7){val r=if(flip)7-dr else dr;val c=if(flip)7-dc else dc;val s=r*8+c;val o=Offset(dc*px,dr*px);val light=(r+c)%2==0
     drawRect(if(light)th.first else th.second,o,Size(px,px))
-    if(last!=null&&(s==last.from||s==last.to))drawRect(Color(0x998CE8FF),o,Size(px,px))
+    if((last!=null&&(s==last.from||s==last.to))||s==sel)drawRect(Color(0x998CE8FF),o,Size(px,px))
     if(Cfg.coords){val st=TextStyle(color=if(light)th.second else th.first,fontSize=(px*.2f).toSp(),fontWeight=FontWeight.Bold)
      if(dc==0)drawText(tm.measure("${8-r}",st),topLeft=o+Offset(px*.05f,px*.02f))
      if(dr==7){val t=tm.measure("${'a'+c}",st);drawText(t,topLeft=o+Offset(px*.95f-t.size.width,px*.98f-t.size.height))}}}
@@ -117,50 +140,58 @@ class MainActivity:ComponentActivity(){
    val id=ids[s];if(id==0)continue
    key(id){
     val c=s%8;val r=s/8;val tx=(if(flip)7-c else c)*px;val ty=(if(flip)7-r else r)*px
-    val o by animateOffsetAsState(Offset(tx,ty),spring(.75f,420f),label="piece")
-    val pc=p.b[s];val code="${if(pc<8)'w' else 'b'}${"?PNBRQK"[typ(pc)]}"
-    AsyncImage("file:///android_asset/pieces/${Cfg.pieces}/$code.svg",null,loader,Modifier.offset{IntOffset(o.x.roundToInt(),o.y.roundToInt())}.size(sq).zIndex(if(abs(o.x-tx)+abs(o.y-ty)>1f)1f else 0f))
+    val o by animateOffsetAsState(Offset(tx,ty),if(snap)snap<Offset>() else spring<Offset>(.75f,420f),label="piece")
+    val pc=pos.b[s];val code="${if(pc<8)'w' else 'b'}${"?PNBRQK"[typ(pc)]}"
+    AsyncImage("file:///android_asset/pieces/${Cfg.pieces}/$code.svg",null,loader,Modifier.offset{IntOffset(o.x.roundToInt(),o.y.roundToInt())}.size(sq).alpha(if(df==s).3f else 1f).zIndex(if(abs(o.x-tx)+abs(o.y-ty)>1f)1f else 0f))
    }
   }
+  val d=dp
+  if(df>=0&&d!=null){val pc=pos.b[df];val code="${if(pc<8)'w' else 'b'}${"?PNBRQK"[typ(pc)]}"
+   AsyncImage("file:///android_asset/pieces/${Cfg.pieces}/$code.svg",null,loader,Modifier.offset{IntOffset((d.x-px*.575f).roundToInt(),(d.y-px*.575f).roundToInt())}.size(sq*1.15f).zIndex(3f))}
   Canvas(Modifier.fillMaxSize()){
    fun pt(u:String):Offset{val f=u[0]-'a';val r=8-(u[1]-'0');return Offset(((if(flip)7-f else f)+.5f)*px,((if(flip)7-r else r)+.5f)*px)}
-   if(ar!=null){val a=pt(ar.substring(0,2));val b=pt(ar.substring(2,4));val d=(b-a).getDistance().coerceAtLeast(1f);val ux=(b.x-a.x)/d;val uy=(b.y-a.y)/d
-    val bx=b.x-ux*px*.38f;val by=b.y-uy*px*.38f;val col=Color(0xD981B64C)
-    drawLine(col,a,Offset(bx,by),px*.17f,StrokeCap.Round)
-    val hp=Path();hp.moveTo(b.x,b.y);hp.lineTo(bx-uy*px*.24f,by+ux*px*.24f);hp.lineTo(bx+uy*px*.24f,by-ux*px*.24f);hp.close();drawPath(hp,col)}
+   for(s in dests){val r=s/8;val c=s%8;val ctr=Offset(((if(flip)7-c else c)+.5f)*px,((if(flip)7-r else r)+.5f)*px)
+    if(pos.b[s]!=0)drawCircle(Color(0x47051028),px*.45f,ctr,style=Stroke(px*.09f)) else drawCircle(Color(0x47051028),px*.15f,ctr)}
+   if(ar!=null&&ar.length>=4){val a=pt(ar.substring(0,2));val b=pt(ar.substring(2,4));val dd=(b-a).getDistance().coerceAtLeast(1f);val ux=(b.x-a.x)/dd;val uy=(b.y-a.y)/dd
+    val bx=b.x-ux*px*.38f;val by=b.y-uy*px*.38f
+    drawLine(arCol,a,Offset(bx,by),px*.17f,StrokeCap.Round)
+    val hp=Path();hp.moveTo(b.x,b.y);hp.lineTo(bx-uy*px*.24f,by+ux*px*.24f);hp.lineTo(bx+uy*px*.24f,by-ux*px*.24f);hp.close();drawPath(hp,arCol)}
    if(bm!=null&&last!=null){val c=pt(sqn(last.to));val ctr=Offset(c.x+px*.36f,c.y-px*.36f)
     drawCircle(Color(bm.second),px*.2f,ctr);drawCircle(Color.White.copy(alpha=.75f),px*.2f,ctr,style=Stroke(px*.03f))
     val t=tm.measure(bm.first,TextStyle(color=Color.White,fontSize=(px*.2f).toSp(),fontWeight=FontWeight.ExtraBold))
     drawText(t,topLeft=ctr-Offset(t.size.width/2f,t.size.height/2f))}
    drawRect(Brush.linearGradient(listOf(Color(0x52FFFFFF),Color.Transparent,Color.Transparent,Color(0x1FFFFFFF))),size=size)
   }
+  if(promo)Row(Modifier.align(Alignment.Center).fillMaxWidth(.76f).zIndex(6f).clip(RoundedCornerShape(22.dp)).background(Color(0xE6F0F6FF)).padding(5.dp)){
+   for(q in listOf(5,2,4,3))AsyncImage("file:///android_asset/pieces/${Cfg.pieces}/${if(pos.wtm)'w' else 'b'}${"?PNBRQK"[q]}.svg",null,loader,Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(16.dp)).clickable{onPromo(q)})}
  }
 }
 
-@Composable fun Dock(ply:Int,n:Int,go:(Int)->Unit){
+@Composable fun Dock(items:List<Pair<String,()->Unit>>){
  val hf=LocalHapticFeedback.current
  Row(Modifier.fillMaxWidth().glass(26.dp).padding(6.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-  listOf("«" to 0,"‹" to ply-1,"›" to ply+1,"»" to n,"↻" to -1).forEach{(l,t)->
+  for((l,act) in items){
    val src=remember{MutableInteractionSource()};val pr by src.collectIsPressedAsState()
    val sc by animateFloatAsState(if(pr).88f else 1f,spring(.45f,500f),label="d")
-   Box(Modifier.weight(1f).height(48.dp).scale(sc).clip(RoundedCornerShape(20.dp)).clickable(src,null){
-    hf.performHapticFeedback(HapticFeedbackType.TextHandleMove);if(t==-1)S.flip=!S.flip else go(t.coerceIn(0,n))},contentAlignment=Alignment.Center){
-    Text(l,fontSize=24.sp,fontWeight=FontWeight.Bold,color=Color.White)}
+   Box(Modifier.weight(1f).height(48.dp).scale(sc).clip(RoundedCornerShape(20.dp)).clickable(src,null){hf.performHapticFeedback(HapticFeedbackType.TextHandleMove);act()},contentAlignment=Alignment.Center){
+    Text(l,fontSize=22.sp,fontWeight=FontWeight.Bold,color=Color.White)}
   }
  }
 }
 
-@Composable fun Coach(g:Game,rv:Review?,ply:Int){
- AnimatedContent(ply,transitionSpec={(fadeIn(tween(220))+slideInHorizontally(tween(260)){it/8}) togetherWith fadeOut(tween(120))},label="coach"){p->
-  val m=if(p>0)rv?.mv?.get(p-1) else null;val meta=m?.let{CL[it.cls]}
+@Composable fun Coach(g:Game,rv:Review?,ply:Int,v:Var?,lvl:Line?){
+ AnimatedContent(if(v!=null)-1000-v.i else ply,transitionSpec={(fadeIn(tween(220))+slideInHorizontally(tween(260)){it/8}) togetherWith fadeOut(tween(120))},label="coach"){_->
+  val m=if(v==null&&ply>0)rv?.mv?.get(ply-1) else null;val meta=m?.let{CL[it.cls]}
   Row(Modifier.fillMaxWidth().glass().padding(14.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically){
-   Box(Modifier.size(40.dp).clip(CircleShape).background(Color(meta?.second?:0x33FFFFFF)),contentAlignment=Alignment.Center){
-    Text(meta?.first?:"•",color=Color.White,fontWeight=FontWeight.ExtraBold)}
+   Box(Modifier.size(40.dp).clip(CircleShape).background(Color(meta?.second?:0x33FFFFFF)),contentAlignment=Alignment.Center){Text(meta?.first?:"•",color=Color.White,fontWeight=FontWeight.ExtraBold)}
    Column{
-    if(p==0)Text("Starting position",color=Color.White,fontSize=16.sp)
-    else Text("${g.sans[p-1]} is ${if(meta!=null)"a ${meta.third.lowercase()} move" else "played"}",color=Color.White,fontSize=16.sp)
-    if(m!=null&&m.cls!="best"&&m.cls!="great"&&m.cls!="brilliant"&&m.best.isNotEmpty())Text("Engine preferred ${m.best}",color=MUTED,fontSize=13.sp)
-    else if(rv==null&&p>0)Text("Run the review to rate each move",color=MUTED,fontSize=13.sp)
+    if(v!=null){Text(if(v.i>0)"${v.sans[v.i-1]} in your analysis line" else "Start of your analysis line",color=Color.White,fontSize=16.sp)
+     if(lvl!=null)Text("Engine evaluation ${fmt(lvl)}",color=MUTED,fontSize=13.sp)}
+    else{
+     if(ply==0)Text("Starting position",color=Color.White,fontSize=16.sp)
+     else Text("${g.sans[ply-1]} is ${if(meta!=null)"a ${meta.third.lowercase()} move" else "played"}",color=Color.White,fontSize=16.sp)
+     if(m!=null&&m.cls!="best"&&m.cls!="great"&&m.cls!="brilliant"&&m.cls!="book"&&m.best.isNotEmpty())Text("Engine preferred ${m.best}",color=MUTED,fontSize=13.sp)
+     else if(rv==null&&ply>0)Text("Run the review to rate each move",color=MUTED,fontSize=13.sp)}
    }
   }
  }
@@ -202,7 +233,7 @@ fun snd(ctx:Context,san:String){
  if(Cfg.snd)Sfx.play(when{'#' in san->"end";'+' in san->"check";san.startsWith("O-O")->"castle";'=' in san->"promote";'x' in san->"capture";else->"move"},Cfg.vol/100f)
  if(Cfg.hap)ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createOneShot(if('x' in san)24L else 10L,VibrationEffect.DEFAULT_AMPLITUDE))
 }
-fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(g,it)};S.err=null}
+fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.v=null;S.sel=-1;S.promo=null;S.playing=false;S.rev=an?.let{review(g,it)};S.err=null}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ImportSheet(close:()->Unit){
@@ -239,6 +270,34 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
      Text(n,color=if(sel)Color(0xFF0D1D07) else Color.White,fontWeight=FontWeight.SemiBold,fontSize=13.sp)}}}}
 }
 
+@Composable fun EnginesSection(){
+ val ctx=LocalContext.current;var msg by remember{mutableStateOf("")};var oex by remember{mutableStateOf<List<ChessEngine>>(emptyList())};val c=Cfg.cur()
+ fun add(name:String,f:File){val e=EngCfg("n"+System.currentTimeMillis(),name.substringBeforeLast('.'),f.path);Cfg.engines.add(e);Cfg.engSel=e.id;Cfg.save();msg="Imported “${e.name}”. It is now the active engine. Run Review game to test it."}
+ val pickEng=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->if(u!=null)thread{try{val(n,f)=importFile(ctx,u,"files");f.setExecutable(true,false);add(n,f)}catch(e:Exception){msg="Failed: "+e.message}}}
+ val pickNet=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->if(u!=null)thread{try{
+  val cur=Cfg.cur();if(cur.path==null){msg="Select or import a native engine first.";return@thread}
+  val(n,f)=importFile(ctx,u,"files");if(Regex("(?i).*\\.(pb|gz|onnx|bin)$").matches(n))cur.args=(cur.args+" --weights="+f.path).trim() else cur.opts=(cur.opts+"\nEvalFile="+f.path).trim()
+  Cfg.save();msg="Imported $n and added it to this engine’s settings."}catch(e:Exception){msg="Failed: "+e.message}}}
+ SecT("Engines")
+ for(e in listOf(Cfg.builtin)+Cfg.engines.toList())Row(Modifier.fillMaxWidth().clickable{Cfg.engSel=e.id;Cfg.save()}.padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+  Column(Modifier.weight(1f)){Text(e.name,color=Color.White,fontWeight=FontWeight.Bold);Text(if(e.path==null)"Runs natively inside the app" else "Native · ${e.path}",color=MUTED,fontSize=12.sp)}
+  if(e.id==c.id)Text("✓ Active",color=Color(0xFF8FD14F),fontWeight=FontWeight.Bold)
+  if(e.path!=null)GBtn("✕"){Cfg.engines.remove(e);if(Cfg.engSel==e.id)Cfg.engSel="sf";if(e.path.startsWith(File(ctx.filesDir,"engines").path))File(e.path).delete();Cfg.save()}}
+ Choice("Limit per position",listOf("depth" to "Depth","nodes" to "Nodes","movetime" to "Time (ms)"),c.lim){c.lim=it}
+ var t by remember(c.id){mutableStateOf(c.v.toString())}
+ OutlinedTextField(t,{t=it;it.toIntOrNull()?.let{n->c.v=max(1,n);Cfg.save()}},Modifier.fillMaxWidth(),label={Text("Value (higher is slower, stronger)")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Number))
+ if(c.path!=null){
+  OutlinedTextField(c.name,{c.name=it;Cfg.save()},Modifier.fillMaxWidth(),label={Text("Name")},singleLine=true)
+  OutlinedTextField(c.args,{c.args=it;Cfg.save()},Modifier.fillMaxWidth(),label={Text("Arguments, e.g. --weights=/path/net.pb.gz")})
+  OutlinedTextField(c.opts,{c.opts=it;Cfg.save()},Modifier.fillMaxWidth(),label={Text("UCI options, one per line as Name=Value")},minLines=2)}
+ Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){GBtn("Import engine",false,Modifier.weight(1f)){pickEng.launch(arrayOf("*/*"))};GBtn("Network file",false,Modifier.weight(1f)){pickNet.launch(arrayOf("*/*"))}}
+ GBtn("Find OEX engines",false,Modifier.fillMaxWidth()){oex=runCatching{listOex(ctx)}.getOrDefault(emptyList());msg=if(oex.isEmpty())"No OEX engine apps found. Install an OEX engine app (for example a Stockfish or Lc0 OEX app) and try again." else ""}
+ for(e in oex)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+  Column(Modifier.weight(1f)){Text(e.name,color=Color.White);Text(e.packageName,color=MUTED,fontSize=12.sp)}
+  GBtn("Import"){msg="Importing ${e.name}…";thread{try{val f=importOex(ctx,e);f.setExecutable(true,false);add(e.name,f)}catch(x:Exception){msg="Failed: "+x.message}}}}
+ if(msg.isNotEmpty())Text(msg,color=MUTED,fontSize=13.sp)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun SettingsSheet(close:()->Unit){
  ModalBottomSheet(close,containerColor=SHEET){
@@ -246,12 +305,12 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
    Text("Settings",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold)
    SecT("Sound & feel");SW("Sound effects",Cfg.snd){Cfg.snd=it};Text("Volume ${Cfg.vol}%",color=Color.White)
    Slider(Cfg.vol/100f,{Cfg.vol=(it*20).roundToInt()*5},onValueChangeFinished={Cfg.save();if(Cfg.snd)Sfx.play("tick",Cfg.vol/100f)});SW("Vibration on moves",Cfg.hap){Cfg.hap=it}
+   Choice("Auto-play speed",listOf(600 to "Fast",900 to "Normal",1500 to "Slow",2200 to "Very slow"),Cfg.speed){Cfg.speed=it}
    SecT("Board");Choice("Board colors",TH.map{it.key to it.value.third},Cfg.theme){Cfg.theme=it};Choice("Piece set",listOf("cburnett" to "Classic","merida" to "Merida"),Cfg.pieces){Cfg.pieces=it}
-   SW("Coordinates",Cfg.coords){Cfg.coords=it};SW("Evaluation bar",Cfg.evalbar){Cfg.evalbar=it}
+   SW("Coordinates",Cfg.coords){Cfg.coords=it};SW("Evaluation bar",Cfg.evalbar){Cfg.evalbar=it};SW("Live analysis best-move arrow",Cfg.larrow){Cfg.larrow=it}
    Choice("Best-move arrow",listOf("bad" to "After mistakes","all" to "After any non-best move","off" to "Off"),Cfg.arrow){Cfg.arrow=it}
-   SecT("Review");Choice("Engine lines shown",listOf(1,2,3).map{it to "$it"},Cfg.lines){Cfg.lines=it};Text("Search depth ${Cfg.depth}",color=Color.White)
-   Slider(Cfg.depth.toFloat(),{Cfg.depth=it.roundToInt()},valueRange=6f..20f,onValueChangeFinished={Cfg.save()})
-   Text("Higher depth is more accurate but slower. Changes apply to the next review.",color=MUTED,fontSize=12.sp)
+   SecT("Review");Choice("Engine lines shown",listOf(1,2,3).map{it to "$it"},Cfg.lines){Cfg.lines=it}
+   EnginesSection()
    SecT("Data");GBtn("Delete saved games"){Lib.clear()}
   }
  }
@@ -260,9 +319,33 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
 @Composable fun App(){
  val ctx=LocalContext.current;val scope=rememberCoroutineScope();var sheet by remember{mutableIntStateOf(0)}
  val loader=remember{ImageLoader.Builder(ctx).components{add(SvgDecoder.Factory())}.build()};val hz=remember{HazeState()}
- val g=S.game;val rv=S.rev;val view=LocalView.current
+ val g=S.game;val rv=S.rev;val view=LocalView.current;val n=g?.moves?.size?:0
  LaunchedEffect(S.busy){view.keepScreenOn=S.busy}
- fun go(p:Int){val n=g?.moves?.size?:0;val q=p.coerceIn(0,n);val old=S.ply;S.ply=q;if(g!=null&&q==old+1)snd(ctx,g.sans[q-1])}
+ LaunchedEffect(S.noAnim){if(S.noAnim){delay(120);S.noAnim=false}}
+ val lo=LocalLifecycleOwner.current
+ DisposableEffect(lo){val ob=LifecycleEventObserver{_,e->if(e==Lifecycle.Event.ON_STOP)S.am=false};lo.lifecycle.addObserver(ob);onDispose{lo.lifecycle.removeObserver(ob)}}
+ var live by remember{mutableStateOf<Live?>(null)}
+ DisposableEffect(S.am,Cfg.engSel,Cfg.lines){
+  if(!S.am){S.lv=null;onDispose{}}else{
+   var l:Live?=null
+   try{l=Live(ctx,Cfg.cur(),{f,ls,d->S.lv=LiveView(f,ls,d)},{m->S.err="Live analysis problem: $m";S.am=false})}catch(e:Throwable){S.err="Live analysis problem: ${e.message}";S.am=false}
+   live=l;onDispose{l?.close();live=null;S.lv=null}}}
+ val fen=if(g!=null)S.pos(g).fen() else ""
+ LaunchedEffect(fen,live,S.am){if(S.am&&fen.isNotEmpty())live?.search(fen)}
+ fun goTo(p:Int){S.playing=false;S.v=null;S.sel=-1;S.promo=null;S.ply=p.coerceIn(0,n)}
+ fun step(d:Int){val game=g?:return;S.sel=-1;S.promo=null;val v=S.v
+  if(v!=null){if(d<0){if(v.i>0)S.v=v.copy(i=v.i-1) else S.v=null}else if(v.i<v.moves.size){S.v=v.copy(i=v.i+1);snd(ctx,v.sans[v.i])}}
+  else if(d<0)S.ply=max(0,S.ply-1) else if(S.ply<n){S.ply++;snd(ctx,game.sans[S.ply-1])}}
+ LaunchedEffect(S.playing){while(S.playing){delay(Cfg.speed.toLong());if(!S.playing)break;if(S.v!=null||S.ply>=n){S.playing=false;break};step(1)}}
+ fun playMove(m:Mv){val game=g?:return;S.playing=false;S.sel=-1;S.promo=null
+  val v=S.v;val p=S.pos(game);val sn=p.san(m);val same={x:Mv->x.from==m.from&&x.to==m.to&&x.promo==m.promo}
+  if(v==null){val nx=game.moves.getOrNull(S.ply);if(nx!=null&&same(nx)){S.ply++;snd(ctx,sn);return}
+   S.v=Var(S.ply,listOf(m),listOf(sn),listOf(p,p.make(m)),listOf(game.ids[S.ply],moveIds(game.ids[S.ply],m,p.wtm)),1)}
+  else{val nx=v.moves.getOrNull(v.i);if(nx!=null&&same(nx)){S.v=v.copy(i=v.i+1);snd(ctx,sn);return}
+   val k=v.i;S.v=Var(v.base,v.moves.take(k)+m,v.sans.take(k)+sn,v.pos.take(k+1)+p.make(m),v.ids.take(k+1)+moveIds(v.ids[k],m,p.wtm),k+1)}
+  snd(ctx,sn)}
+ fun tryMove(from:Int,to:Int):Boolean{val game=g?:return false;val c=S.pos(game).legal().filter{it.from==from&&it.to==to};if(c.isEmpty())return false
+  if(c.size>1){S.promo=from to to;S.sel=-1;return true};playMove(c[0]);return true}
  fun run(){val game=g?:return
   S.busy=true;S.prog=0f;S.err=null
   scope.launch{try{
@@ -285,15 +368,44 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
       GBtn("Import a game",true){sheet=1}
      }
     }else{
+     val p=S.pos(g);val lv=S.lv;val lvOK=S.am&&lv!=null&&lv.fen==fen&&lv.lines.isNotEmpty()
+     val dests=remember(S.sel,fen){if(S.sel>=0)p.legal().filter{it.from==S.sel}.map{it.to}.toSet() else emptySet()}
+     val evalL=if(lvOK)lv!!.lines[1] else if(rv!=null&&S.v==null)rv.an[S.ply].firstOrNull() else null
      BoxWithConstraints(Modifier.fillMaxWidth().glass(28.dp).padding(8.dp)){
       val bar=if(Cfg.evalbar)32.dp else 0.dp;val s=maxWidth-bar
       Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-       if(Cfg.evalbar)EvalBar(rv?.an?.get(S.ply)?.firstOrNull(),S.flip,Modifier.width(24.dp).height(s))
-       BoardView(g,S.ply,S.flip,loader,rv,Modifier.size(s)){go(it)}
+       if(Cfg.evalbar)EvalBar(evalL,S.flip,Modifier.width(24.dp).height(s))
+       BoardView(p,S.ids(g),S.last(g),S.flip,loader,if(S.v==null&&S.ply>0)rv?.mv?.get(S.ply-1) else null,if(Cfg.larrow&&lvOK)lv!!.lines[1]?.pv?.firstOrNull() else null,
+        S.sel,dests,S.promo!=null,S.am,S.noAnim,Modifier.size(s),{S.playing=false;step(it)},
+        {sq->S.promo=null;if(!(S.sel>=0&&tryMove(S.sel,sq))){val pc=p.b[sq];S.sel=if(pc!=0&&((pc shr 3)==0)==p.wtm)sq else -1}},{S.sel=it},
+        {f,t->S.noAnim=true;if(!tryMove(f,t))S.noAnim=false},
+        {q->val pr=S.promo;S.promo=null;if(pr!=null)p.legal().firstOrNull{it.from==pr.first&&it.to==pr.second&&it.promo==q}?.let{playMove(it)}})
       }
      }
-     Dock(S.ply,g.moves.size){go(it)}
-     Coach(g,rv,S.ply)
+     Dock(listOf("↻" to {S.flip=!S.flip},"«" to {goTo(0)},"‹" to {S.playing=false;step(-1)},(if(S.playing)"❚❚" else "▶") to {
+       if(S.playing)S.playing=false else if(S.v==null){if(S.ply>=n)S.ply=0;S.playing=true}},"›" to {S.playing=false;step(1)},"»" to {goTo(n)}))
+     GBtn(if(S.am)"Stop live analysis" else "Analyze position · move pieces",S.am,Modifier.fillMaxWidth()){S.am=!S.am;S.sel=-1;S.promo=null}
+     Coach(g,rv,S.ply,S.v,evalL)
+     if(S.v!=null){val v=S.v!!
+      Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+       Text("Your analysis line",color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
+       Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        v.moves.indices.forEach{i->val p0=v.pos[i];val on=v.i==i+1
+         Text((if(p0.wtm)"${p0.full}. " else if(i==0)"${p0.full}… " else "")+v.sans[i],Modifier.clip(RoundedCornerShape(16.dp)).background(if(on)Color(0x59FFFFFF) else Color(0x26FFFFFF)).clickable{S.v=v.copy(i=i+1);S.sel=-1}.padding(horizontal=11.dp,vertical=6.dp),color=Color.White,fontWeight=FontWeight.Bold,fontSize=13.sp)}}
+       GBtn("Back to game"){goTo(v.base)}
+      }
+     }
+     if(S.am)Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+      Text("Live analysis"+(if(lvOK)" · depth ${lv!!.depth}" else ""),color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
+      if(p.legal().isEmpty())Text(if(p.inCheck())"Checkmate" else "Draw",color=Color.White)
+      else if(!lvOK)Text("Starting the engine…",color=MUTED)
+      else{
+       for(k in lv!!.lines.keys.sorted().take(Cfg.lines)){val l=lv.lines.getValue(k)
+        Row(Modifier.fillMaxWidth().clickable{p.legal().firstOrNull{it.uci==l.pv.firstOrNull()}?.let{playMove(it)}},horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Top){
+         Text(fmt(l),Modifier.clip(RoundedCornerShape(9.dp)).background(if(l.cp>=0)Color(0xFFE6EEFF) else Color(0x80050A1C)).padding(horizontal=7.dp,vertical=2.dp),color=if(l.cp>=0)Color(0xFF10203A) else Color.White,fontWeight=FontWeight.ExtraBold,fontSize=12.sp)
+         Text(pvText(p,l.pv),color=Color(0xFFDBE5FB),fontSize=14.sp)}}
+       Text("Tap a line to play its first move.",color=MUTED,fontSize=12.sp)}
+     }
      Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
       Text("${g.white} vs ${g.black}",color=Color.White,fontWeight=FontWeight.Bold)
       if(rv!=null&&rv.opening.isNotEmpty())Text(rv.opening,color=MUTED,fontSize=13.sp)
@@ -304,15 +416,15 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
       }else if(rv==null)GBtn(if(S.err==null)"Review game" else "Try again",true,Modifier.fillMaxWidth()){run()}
       else{
        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-        for((n,a) in listOf(g.white to rv.accW,g.black to rv.accB))Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Color(0x1FFFFFFF)).padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-         Text("${(a*10).roundToInt()/10.0}",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.ExtraBold);Text(n,color=MUTED,fontSize=12.sp,maxLines=1)}
+        for((nm,a) in listOf(g.white to rv.accW,g.black to rv.accB))Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(Color(0x1FFFFFFF)).padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+         Text("${(a*10).roundToInt()/10.0}",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.ExtraBold);Text(nm,color=MUTED,fontSize=12.sp,maxLines=1)}
        }
-       Graph(rv.evals,S.ply,Modifier.fillMaxWidth().height(76.dp)){go(it)}
+       Graph(rv.evals,S.ply,Modifier.fillMaxWidth().height(76.dp)){goTo(it)}
       }
       if(S.err!=null)Text(S.err!!,color=Color(0xFFFF8A7C),fontSize=13.sp)
      }
      if(rv!=null){
-      Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+      if(!S.am&&S.v==null)Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
        Text("Engine lines",color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
        for(l in rv.an[S.ply].take(Cfg.lines))Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Top){
         Text(fmt(l),Modifier.clip(RoundedCornerShape(9.dp)).background(if(l.cp>=0)Color(0xFFE6EEFF) else Color(0x80050A1C)).padding(horizontal=7.dp,vertical=2.dp),color=if(l.cp>=0)Color(0xFF10203A) else Color.White,fontWeight=FontWeight.ExtraBold,fontSize=12.sp)
@@ -323,12 +435,12 @@ fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(
        Text("Key moments",color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
         for(i in key){val m=CL.getValue(rv.mv[i].cls)
-         Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0x26FFFFFF)).clickable{go(i+1)}.padding(start=6.dp,end=11.dp,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+         Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0x26FFFFFF)).clickable{goTo(i+1)}.padding(start=6.dp,end=11.dp,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
           Box(Modifier.size(20.dp).clip(CircleShape).background(Color(m.second)),contentAlignment=Alignment.Center){Text(m.first,color=Color.White,fontSize=10.sp,fontWeight=FontWeight.ExtraBold)}
           Text("${i/2+1}${if(i%2==0)"." else "…"} ${g.sans[i]}",color=Color.White,fontWeight=FontWeight.Bold,fontSize=13.sp)}}}
       }
      }
-     Moves(g,rv,S.ply){go(it)}
+     Moves(g,rv,if(S.v==null)S.ply else S.v!!.base){goTo(it)}
     }
     Spacer(Modifier.height(8.dp))
    }

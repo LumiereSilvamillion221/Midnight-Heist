@@ -75,13 +75,23 @@ object Cfg{
  private lateinit var sp:SharedPreferences
  var snd by mutableStateOf(true);var vol by mutableIntStateOf(70);var hap by mutableStateOf(true)
  var theme by mutableStateOf("green");var pieces by mutableStateOf("cburnett");var coords by mutableStateOf(true)
- var evalbar by mutableStateOf(true);var arrow by mutableStateOf("bad");var lines by mutableIntStateOf(2);var depth by mutableIntStateOf(12)
+ var evalbar by mutableStateOf(true);var arrow by mutableStateOf("bad");var lines by mutableIntStateOf(2);var larrow by mutableStateOf(true);var speed by mutableIntStateOf(900);var engSel by mutableStateOf("sf")
+ val builtin=EngCfg("sf","Stockfish 17 (built-in)",null);val engines=mutableStateListOf<EngCfg>()
+ fun cur():EngCfg=if(engSel=="sf")builtin else engines.firstOrNull{it.id==engSel}?:builtin
  fun load(c:Context){sp=c.getSharedPreferences("rw",0)
   snd=sp.getBoolean("snd",true);vol=sp.getInt("vol",70);hap=sp.getBoolean("hap",true);theme=sp.getString("theme","green")!!;pieces=sp.getString("pieces","cburnett")!!
-  coords=sp.getBoolean("coords",true);evalbar=sp.getBoolean("evalbar",true);arrow=sp.getString("arrow","bad")!!;lines=sp.getInt("lines",2);depth=sp.getInt("depth",12);Lib.load(sp)}
+  coords=sp.getBoolean("coords",true);evalbar=sp.getBoolean("evalbar",true);arrow=sp.getString("arrow","bad")!!;lines=sp.getInt("lines",2);larrow=sp.getBoolean("larrow",true);speed=sp.getInt("speed",900);engSel=sp.getString("engsel","sf")!!
+  builtin.lim=sp.getString("blim","depth")!!;builtin.v=sp.getInt("bval",sp.getInt("depth",12))
+  engines.clear();try{val a=JSONArray(sp.getString("eng","[]"));for(i in 0 until a.length()){val o=a.getJSONObject(i);engines.add(EngCfg(o.getString("id"),o.getString("name"),o.getString("path"),o.getString("args"),o.getString("opts"),o.getString("lim"),o.getInt("v")))}}catch(_:Exception){}
+  Lib.load(sp)}
  fun save(){sp.edit().putBoolean("snd",snd).putInt("vol",vol).putBoolean("hap",hap).putString("theme",theme).putString("pieces",pieces).putBoolean("coords",coords)
-  .putBoolean("evalbar",evalbar).putString("arrow",arrow).putInt("lines",lines).putInt("depth",depth).apply()}
+  .putBoolean("evalbar",evalbar).putString("arrow",arrow).putInt("lines",lines).putBoolean("larrow",larrow).putInt("speed",speed).putString("engsel",engSel).putString("blim",builtin.lim).putInt("bval",builtin.v)
+  .putString("eng",JSONArray(engines.map{JSONObject().put("id",it.id).put("name",it.name).put("path",it.path).put("args",it.args).put("opts",it.opts).put("lim",it.lim).put("v",it.v)}).toString()).apply()}
  fun prefs()=sp
+}
+
+class EngCfg(val id:String,name:String,val path:String?,args:String="",opts:String="",lim:String="depth",v:Int=12){
+ var name by mutableStateOf(name);var args by mutableStateOf(args);var opts by mutableStateOf(opts);var lim by mutableStateOf(lim);var v by mutableIntStateOf(v)
 }
 
 class Saved(val id:Long,val pgn:String,val title:String,val date:String,val an:String?)

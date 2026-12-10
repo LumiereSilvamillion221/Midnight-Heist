@@ -110,7 +110,7 @@ fun parseFen(f:String):Pos{
 
 class Game(val white:String,val black:String,val result:String,val moves:List<Mv>,val sans:List<String>,val pos:List<Pos>,val ids:List<IntArray>,val pgn:String)
 
-private fun moveIds(prev:IntArray,m:Mv,wtm:Boolean):IntArray{
+fun moveIds(prev:IntArray,m:Mv,wtm:Boolean):IntArray{
  val n=prev.clone();val id=n[m.from];n[m.from]=0
  if(m.flag==1)n[m.to+(if(wtm)8 else -8)]=0
  n[m.to]=id

@@ -8,15 +8,15 @@ class Line(val cp:Int,val mate:Int?,val pv:List<String>)
 fun fmt(l:Line):String=if(l.mate!=null)(if(l.cp>0)"+" else "-")+"M"+abs(l.mate) else (if(l.cp>0)"+" else if(l.cp<0)"−" else "")+String.format(java.util.Locale.US,"%.2f",abs(l.cp/100.0))
 
 /** Talks UCI to the Stockfish binary shipped as libstockfish.so. Scores are returned from White's point of view. */
-class Engine(ctx:Context){
- private val proc=ProcessBuilder(File(ctx.applicationInfo.nativeLibraryDir,"libstockfish.so").path).redirectErrorStream(true).start()
+class Engine(ctx:Context,private val c:EngCfg=Cfg.cur()){
+ private val proc=launch(ctx,c)
  private val rd=proc.inputStream.bufferedReader()
  private val wr=proc.outputStream.bufferedWriter()
  private fun send(s:String){wr.write(s+"\n");wr.flush()}
  private fun until(tok:String){while(true){val l=rd.readLine()?:error("Engine stopped");if(l.startsWith(tok))return}}
- init{send("uci");until("uciok");send("setoption name MultiPV value ${Cfg.lines}");send("setoption name Hash value 32");send("isready");until("readyok")}
- fun eval(fen:String,depth:Int=Cfg.depth):List<Line>{
-  send("position fen $fen");send("go depth $depth")
+ init{send("uci");until("uciok");uciOpts(c){send(it)};send("isready");until("readyok");send("ucinewgame")}
+ fun eval(fen:String):List<Line>{
+  send("position fen $fen");send("go ${c.lim} ${c.v}")
   val white=fen.split(' ')[1]=="w";val best=sortedMapOf<Int,Line>()
   while(true){
    val l=rd.readLine()?:error("Engine stopped")
