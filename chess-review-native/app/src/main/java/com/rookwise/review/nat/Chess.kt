@@ -108,7 +108,7 @@ fun parseFen(f:String):Pos{
  return Pos(b,t.getOrElse(1){"w"}=="w",c,ep,t.getOrElse(4){"0"}.toIntOrNull()?:0,t.getOrElse(5){"1"}.toIntOrNull()?:1)
 }
 
-class Game(val white:String,val black:String,val result:String,val moves:List<Mv>,val sans:List<String>,val pos:List<Pos>,val ids:List<IntArray>)
+class Game(val white:String,val black:String,val result:String,val moves:List<Mv>,val sans:List<String>,val pos:List<Pos>,val ids:List<IntArray>,val pgn:String)
 
 private fun moveIds(prev:IntArray,m:Mv,wtm:Boolean):IntArray{
  val n=prev.clone();val id=n[m.from];n[m.from]=0
@@ -137,5 +137,12 @@ fun parsePgn(src:String):Game{
   sans.add(p.san(m,lm));ids.add(moveIds(ids.last(),m,p.wtm));p=p.make(m);ms.add(m);pos.add(p)
  }
  if(ms.isEmpty())throw IllegalArgumentException("No moves found in that text")
- return Game(tags["White"]?:"White",tags["Black"]?:"Black",res,ms,sans,pos,ids)
+ return Game(tags["White"]?:"White",tags["Black"]?:"Black",res,ms,sans,pos,ids,src)
+}
+
+fun pvText(p0:Pos,pv:List<String>):String{
+ var p=p0;val o=ArrayList<String>();var first=true
+ for(u in pv.take(8)){val lm=p.legal();val m=lm.firstOrNull{it.uci==u}?:break;val sn=p.san(m,lm)
+  o.add(if(p.wtm)"${p.full}. $sn" else if(first)"${p.full}… $sn" else sn);first=false;p=p.make(m)}
+ return o.joinToString(" ")
 }

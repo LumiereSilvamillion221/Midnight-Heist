@@ -24,6 +24,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import android.content.Context
+import android.os.VibrationEffect
+import android.os.Vibrator
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import dev.chrisbanes.haze.*
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.SvgDecoder
@@ -37,21 +46,23 @@ object S{
 
 val CL=mapOf("brilliant" to Triple("!!",0xFF1BACA6,"Brilliant"),"great" to Triple("!",0xFF5C8BB0,"Great"),"best" to Triple("★",0xFF96BC4B,"Best"),
  "excellent" to Triple("+",0xFF96BC4B,"Excellent"),"good" to Triple("✓",0xFFA3B18A,"Good"),"inaccuracy" to Triple("?!",0xFFF7C631,"Inaccuracy"),
- "mistake" to Triple("?",0xFFE58F2A,"Mistake"),"blunder" to Triple("??",0xFFCA3431,"Blunder"),"miss" to Triple("✗",0xFFFF7769,"Miss"))
+ "mistake" to Triple("?",0xFFE58F2A,"Mistake"),"blunder" to Triple("??",0xFFCA3431,"Blunder"),"miss" to Triple("✗",0xFFFF7769,"Miss"),"book" to Triple("b",0xFFA88865,"Book"))
+val LocalHaze=compositionLocalOf<HazeState>{error("no haze")}
 val MUTED=Color(0xA6D6E2FC)
 const val SAMPLE="[White \"Paul Morphy\"]\n[Black \"Duke of Brunswick & Count Isouard\"]\n\n1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8 13. Rxd7 Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ Nxb8 17. Rd8# 1-0"
 
-fun Modifier.glass(r:Dp=24.dp):Modifier{val s=RoundedCornerShape(r)
- return clip(s).background(Brush.linearGradient(listOf(Color(0x2BFFFFFF),Color(0x0DFFFFFF),Color(0x17FFFFFF))))
+@Composable fun Modifier.glass(r:Dp=24.dp):Modifier{val s=RoundedCornerShape(r);val hz=LocalHaze.current
+ return clip(s).hazeEffect(hz){blurRadius=22.dp;noiseFactor=0f;tints=listOf(HazeTint(Color(0x1AFFFFFF)))}
+  .background(Brush.linearGradient(listOf(Color(0x2BFFFFFF),Color(0x0DFFFFFF),Color(0x17FFFFFF))))
   .border(1.dp,Brush.linearGradient(listOf(Color(0xCCFFFFFF),Color(0x1AFFFFFF),Color(0x08FFFFFF),Color(0x73FFFFFF))),s)}
 
 class MainActivity:ComponentActivity(){
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);enableEdgeToEdge();setContent{App()}}
+ override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);Cfg.load(this);Sfx.init(this);enableEdgeToEdge();setContent{App()}}
 }
 
 @Composable fun Aurora(){
  val p by rememberInfiniteTransition(label="aurora").animateFloat(0f,1f,infiniteRepeatable(tween(30000,easing=LinearEasing),RepeatMode.Reverse),label="p")
- Canvas(Modifier.fillMaxSize().background(Color(0xFF0B1326))){
+ Canvas(Modifier.fillMaxSize().hazeSource(LocalHaze.current).background(Color(0xFF0B1326))){
   fun blob(c:Color,cx:Float,cy:Float,r:Float)=drawCircle(Brush.radialGradient(listOf(c,Color.Transparent),Offset(cx,cy),r),r,Offset(cx,cy))
   val w=size.width;val h=size.height
   blob(Color(0xBF19C3B1),w*(.1f+.3f*p),h*(.1f+.1f*p),w*.9f)
@@ -69,27 +80,37 @@ class MainActivity:ComponentActivity(){
   Text(t,color=if(pri)Color(0xFF0D1D07) else Color.White,fontWeight=FontWeight.Bold)}
 }
 
-@Composable fun EvalBar(cp:Int,flip:Boolean,mod:Modifier){
- val f by animateFloatAsState(if(abs(cp)>=90000)(if(cp>0)1f else 0f) else (wpm(cp)/100).toFloat(),spring(.55f,120f),label="e")
+@Composable fun EvalBar(l:Line?,flip:Boolean,mod:Modifier){
+ val cp=l?.cp?:0;val lw=wpm(cp)>=50;val lead=lw!=flip
+ val f by animateFloatAsState((wpm(cp)/100).toFloat(),spring(.55f,120f),label="e")
  val ph by rememberInfiniteTransition(label="w").animateFloat(0f,(2*PI).toFloat(),infiniteRepeatable(tween(2600,easing=LinearEasing)),label="ph")
- Canvas(mod.clip(RoundedCornerShape(14.dp)).background(Color(0x8C060C1E))){
-  val fr=f.coerceIn(0f,1f);val a=2.5.dp.toPx();val surf=if(!flip)size.height*(1-fr) else size.height*fr;val path=Path()
-  if(!flip)path.moveTo(0f,size.height) else path.moveTo(0f,0f)
-  for(i in 0..24)path.lineTo(size.width*i/24,surf+sin(ph+i*.5f)*a)
-  if(!flip){path.lineTo(size.width,size.height)}else path.lineTo(size.width,0f)
-  path.close();drawPath(path,Brush.horizontalGradient(listOf(Color(0xFFE1ECFF),Color(0xFFF6FAFF),Color(0xFFE1ECFF))))
+ Box(mod.clip(RoundedCornerShape(14.dp)).background(Color(0x8C060C1E))){
+  Canvas(Modifier.fillMaxSize()){
+   val fr=f.coerceIn(0f,1f);val a=2.5.dp.toPx();val surf=if(!flip)size.height*(1-fr) else size.height*fr;val path=Path()
+   if(!flip)path.moveTo(0f,size.height) else path.moveTo(0f,0f)
+   for(i in 0..24)path.lineTo(size.width*i/24,surf+sin(ph+i*.5f)*a)
+   if(!flip)path.lineTo(size.width,size.height) else path.lineTo(size.width,0f)
+   path.close();drawPath(path,Brush.horizontalGradient(listOf(Color(0xFFE1ECFF),Color(0xFFF6FAFF),Color(0xFFE1ECFF))))
+  }
+  if(l!=null)Text(fmt(l).replace("+","").replace("−","-"),Modifier.align(if(lead)Alignment.BottomCenter else Alignment.TopCenter).padding(vertical=4.dp),color=if(lw)Color(0xFF222222) else Color(0xFFEEEEEE),fontSize=9.sp,fontWeight=FontWeight.ExtraBold,maxLines=1)
  }
 }
 
-@Composable fun BoardView(g:Game,ply:Int,flip:Boolean,loader:ImageLoader,mod:Modifier,go:(Int)->Unit){
- val p=g.pos[ply];val ids=g.ids[ply];val last=if(ply>0)g.moves[ply-1] else null
+@Composable fun BoardView(g:Game,ply:Int,flip:Boolean,loader:ImageLoader,rv:Review?,mod:Modifier,go:(Int)->Unit){
+ val p=g.pos[ply];val ids=g.ids[ply];val last=if(ply>0)g.moves[ply-1] else null;val th=TH[Cfg.theme]?:TH.getValue("green");val tm=rememberTextMeasurer()
+ val r0=if(ply>0)rv?.mv?.get(ply-1) else null;val bm=r0?.let{CL[it.cls]}
+ val bad=setOf("inaccuracy","mistake","miss","blunder")
+ val ar=r0?.best?.takeIf{it.length>=4&&r0.cls in (if(Cfg.arrow=="all")bad+setOf("excellent","good") else if(Cfg.arrow=="bad")bad else emptySet())}
  BoxWithConstraints(mod.clip(RoundedCornerShape(18.dp)).pointerInput(ply){
   var acc=0f;detectHorizontalDragGestures(onDragStart={acc=0f},onDragEnd={if(acc<-80)go(ply+1) else if(acc>80)go(ply-1)}){_,d->acc+=d}}){
   val sq=maxWidth/8;val px=constraints.maxWidth/8f
   Canvas(Modifier.fillMaxSize()){
-   for(s in 0..63){val c=s%8;val r=s/8;val o=Offset((if(flip)7-c else c)*px,(if(flip)7-r else r)*px)
-    drawRect(if((r+c)%2==0)Color(0xFFEEEED2) else Color(0xFF769656),o,Size(px,px))
-    if(last!=null&&(s==last.from||s==last.to))drawRect(Color(0x998CE8FF),o,Size(px,px))}
+   for(dr in 0..7)for(dc in 0..7){val r=if(flip)7-dr else dr;val c=if(flip)7-dc else dc;val s=r*8+c;val o=Offset(dc*px,dr*px);val light=(r+c)%2==0
+    drawRect(if(light)th.first else th.second,o,Size(px,px))
+    if(last!=null&&(s==last.from||s==last.to))drawRect(Color(0x998CE8FF),o,Size(px,px))
+    if(Cfg.coords){val st=TextStyle(color=if(light)th.second else th.first,fontSize=(px*.2f).toSp(),fontWeight=FontWeight.Bold)
+     if(dc==0)drawText(tm.measure("${8-r}",st),topLeft=o+Offset(px*.05f,px*.02f))
+     if(dr==7){val t=tm.measure("${'a'+c}",st);drawText(t,topLeft=o+Offset(px*.95f-t.size.width,px*.98f-t.size.height))}}}
   }
   for(s in 0..63){
    val id=ids[s];if(id==0)continue
@@ -97,10 +118,21 @@ class MainActivity:ComponentActivity(){
     val c=s%8;val r=s/8;val tx=(if(flip)7-c else c)*px;val ty=(if(flip)7-r else r)*px
     val o by animateOffsetAsState(Offset(tx,ty),spring(.75f,420f),label="piece")
     val pc=p.b[s];val code="${if(pc<8)'w' else 'b'}${"?PNBRQK"[typ(pc)]}"
-    AsyncImage("file:///android_asset/pieces/cburnett/$code.svg",null,loader,Modifier.offset{IntOffset(o.x.roundToInt(),o.y.roundToInt())}.size(sq).zIndex(if(abs(o.x-tx)+abs(o.y-ty)>1f)1f else 0f))
+    AsyncImage("file:///android_asset/pieces/${Cfg.pieces}/$code.svg",null,loader,Modifier.offset{IntOffset(o.x.roundToInt(),o.y.roundToInt())}.size(sq).zIndex(if(abs(o.x-tx)+abs(o.y-ty)>1f)1f else 0f))
    }
   }
-  Canvas(Modifier.fillMaxSize()){drawRect(Brush.linearGradient(listOf(Color(0x52FFFFFF),Color.Transparent,Color.Transparent,Color(0x1FFFFFFF))),size=size)}
+  Canvas(Modifier.fillMaxSize()){
+   fun pt(u:String):Offset{val f=u[0]-'a';val r=8-(u[1]-'0');return Offset(((if(flip)7-f else f)+.5f)*px,((if(flip)7-r else r)+.5f)*px)}
+   if(ar!=null){val a=pt(ar.substring(0,2));val b=pt(ar.substring(2,4));val d=(b-a).getDistance().coerceAtLeast(1f);val ux=(b.x-a.x)/d;val uy=(b.y-a.y)/d
+    val bx=b.x-ux*px*.38f;val by=b.y-uy*px*.38f;val col=Color(0xD981B64C)
+    drawLine(col,a,Offset(bx,by),px*.17f,StrokeCap.Round)
+    val hp=Path();hp.moveTo(b.x,b.y);hp.lineTo(bx-uy*px*.24f,by+ux*px*.24f);hp.lineTo(bx+uy*px*.24f,by-ux*px*.24f);hp.close();drawPath(hp,col)}
+   if(bm!=null&&last!=null){val c=pt(sqn(last.to));val ctr=Offset(c.x+px*.36f,c.y-px*.36f)
+    drawCircle(Color(bm.second),px*.2f,ctr);drawCircle(Color.White.copy(alpha=.75f),px*.2f,ctr,style=Stroke(px*.03f))
+    val t=tm.measure(bm.first,TextStyle(color=Color.White,fontSize=(px*.2f).toSp(),fontWeight=FontWeight.ExtraBold))
+    drawText(t,topLeft=ctr-Offset(t.size.width/2f,t.size.height/2f))}
+   drawRect(Brush.linearGradient(listOf(Color(0x52FFFFFF),Color.Transparent,Color.Transparent,Color(0x1FFFFFFF))),size=size)
+  }
  }
 }
 
@@ -164,61 +196,106 @@ class MainActivity:ComponentActivity(){
  }
 }
 
+val SHEET=Color(0xF21A2444)
+fun snd(ctx:Context,san:String){
+ if(Cfg.snd)Sfx.play(when{'#' in san->"end";'+' in san->"check";san.startsWith("O-O")->"castle";'=' in san->"promote";'x' in san->"capture";else->"move"},Cfg.vol/100f)
+ if(Cfg.hap)ctx.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createOneShot(if('x' in san)24L else 10L,VibrationEffect.DEFAULT_AMPLITUDE))
+}
+fun openGame(g:Game,an:List<List<Line>>?){S.game=g;S.ply=0;S.rev=an?.let{review(g,it)};S.err=null}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ImportSheet(close:()->Unit){
- var txt by remember{mutableStateOf("")};var msg by remember{mutableStateOf<String?>(null)};val clip=LocalClipboardManager.current
- fun load(t:String){try{S.game=parsePgn(t);S.ply=0;S.rev=null;S.err=null;close()}catch(e:Exception){msg=e.message}}
- ModalBottomSheet(close,containerColor=Color(0xF21A2444)){
-  Column(Modifier.padding(horizontal=18.dp).padding(bottom=28.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(12.dp)){
+ val ctx=LocalContext.current;var txt by remember{mutableStateOf("")};var msg by remember{mutableStateOf<String?>(null)};val clip=LocalClipboardManager.current
+ fun load(t:String,an:String?=null){try{openGame(parsePgn(t),an?.let{Lib.dec(it)});if(Cfg.snd)Sfx.play("tick",Cfg.vol/100f);close()}catch(e:Exception){msg="Could not read that PGN: "+e.message}}
+ val pick=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->if(u!=null)try{load(ctx.contentResolver.openInputStream(u)!!.bufferedReader().readText())}catch(e:Exception){msg=e.message}}
+ ModalBottomSheet(close,containerColor=SHEET){
+  Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal=18.dp).padding(bottom=28.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(12.dp)){
    Text("Import a game",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold)
-   OutlinedTextField(txt,{txt=it},Modifier.fillMaxWidth(),label={Text("Paste PGN")},minLines=6,maxLines=10)
+   OutlinedTextField(txt,{txt=it},Modifier.fillMaxWidth(),label={Text("Paste PGN")},minLines=5,maxLines=8)
    if(msg!=null)Text(msg!!,color=Color(0xFFFF8A7C))
-   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-    GBtn("Paste"){clip.getText()?.text?.let{txt=it}}
-    GBtn("Sample"){txt=SAMPLE}
-    GBtn("Load",true,Modifier.weight(1f)){load(txt)}
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){GBtn("Load",true,Modifier.weight(1f)){load(txt)};GBtn("Paste"){clip.getText()?.text?.let{txt=it}}}
+   Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){GBtn("Open .pgn",false,Modifier.weight(1f)){pick.launch(arrayOf("*/*"))};GBtn("Sample",false,Modifier.weight(1f)){txt=SAMPLE}}
+   if(Lib.items.isNotEmpty()){
+    Text("Saved games",color=Color(0xFFA9EB70),fontWeight=FontWeight.ExtraBold,fontSize=13.sp)
+    for(x in Lib.items.toList())Row(Modifier.fillMaxWidth().clickable{load(x.pgn,x.an)}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+     Column(Modifier.weight(1f)){Text(x.title,color=Color.White,fontWeight=FontWeight.SemiBold);Text(x.date+(if(x.an!=null)" · reviewed" else ""),color=MUTED,fontSize=12.sp)}
+     GBtn("✕"){Lib.del(x.id)}}
    }
   }
  }
 }
 
+@Composable fun SecT(t:String)=Text(t,color=Color(0xFFA9EB70),fontWeight=FontWeight.ExtraBold,fontSize=13.sp,modifier=Modifier.padding(top=10.dp))
+@Composable fun SW(l:String,v:Boolean,on:(Boolean)->Unit){
+ Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(l,color=Color.White,modifier=Modifier.weight(1f))
+  Switch(v,{on(it);Cfg.save()},colors=SwitchDefaults.colors(checkedTrackColor=Color(0xFF78C23A),checkedThumbColor=Color.White))}
+}
+@Composable fun <T> Choice(l:String,opts:List<Pair<T,String>>,cur:T,on:(T)->Unit){
+ Column(verticalArrangement=Arrangement.spacedBy(6.dp)){Text(l,color=Color.White)
+  Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+   for((v,n) in opts){val sel=v==cur
+    Box(Modifier.clip(RoundedCornerShape(14.dp)).background(if(sel)Color(0xFF78C23A) else Color(0x26FFFFFF)).clickable{on(v);Cfg.save()}.padding(horizontal=14.dp,vertical=8.dp)){
+     Text(n,color=if(sel)Color(0xFF0D1D07) else Color.White,fontWeight=FontWeight.SemiBold,fontSize=13.sp)}}}}
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable fun SettingsSheet(close:()->Unit){
+ ModalBottomSheet(close,containerColor=SHEET){
+  Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal=18.dp).padding(bottom=28.dp).navigationBarsPadding(),verticalArrangement=Arrangement.spacedBy(10.dp)){
+   Text("Settings",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold)
+   SecT("Sound & feel");SW("Sound effects",Cfg.snd){Cfg.snd=it};Text("Volume ${Cfg.vol}%",color=Color.White)
+   Slider(Cfg.vol/100f,{Cfg.vol=(it*20).roundToInt()*5},onValueChangeFinished={Cfg.save();if(Cfg.snd)Sfx.play("tick",Cfg.vol/100f)});SW("Vibration on moves",Cfg.hap){Cfg.hap=it}
+   SecT("Board");Choice("Board colors",TH.map{it.key to it.value.third},Cfg.theme){Cfg.theme=it};Choice("Piece set",listOf("cburnett" to "Classic","merida" to "Merida"),Cfg.pieces){Cfg.pieces=it}
+   SW("Coordinates",Cfg.coords){Cfg.coords=it};SW("Evaluation bar",Cfg.evalbar){Cfg.evalbar=it}
+   Choice("Best-move arrow",listOf("bad" to "After mistakes","all" to "After any non-best move","off" to "Off"),Cfg.arrow){Cfg.arrow=it}
+   SecT("Review");Choice("Engine lines shown",listOf(1,2,3).map{it to "$it"},Cfg.lines){Cfg.lines=it};Text("Search depth ${Cfg.depth}",color=Color.White)
+   Slider(Cfg.depth.toFloat(),{Cfg.depth=it.roundToInt()},valueRange=6f..20f,onValueChangeFinished={Cfg.save()})
+   Text("Higher depth is more accurate but slower. Changes apply to the next review.",color=MUTED,fontSize=12.sp)
+   SecT("Data");GBtn("Delete saved games"){Lib.clear()}
+  }
+ }
+}
+
 @Composable fun App(){
- val ctx=LocalContext.current;val scope=rememberCoroutineScope();var sheet by remember{mutableStateOf(false)}
- val loader=remember{ImageLoader.Builder(ctx).components{add(SvgDecoder.Factory())}.build()}
- val g=S.game;val rv=S.rev
- fun go(p:Int){S.ply=p.coerceIn(0,g?.moves?.size?:0)}
+ val ctx=LocalContext.current;val scope=rememberCoroutineScope();var sheet by remember{mutableIntStateOf(0)}
+ val loader=remember{ImageLoader.Builder(ctx).components{add(SvgDecoder.Factory())}.build()};val hz=rememberHazeState()
+ val g=S.game;val rv=S.rev;val view=LocalView.current
+ LaunchedEffect(S.busy){view.keepScreenOn=S.busy}
+ fun go(p:Int){val n=g?.moves?.size?:0;val q=p.coerceIn(0,n);val old=S.ply;S.ply=q;if(g!=null&&q==old+1)snd(ctx,g.sans[q-1])}
  fun run(){val game=g?:return
   S.busy=true;S.prog=0f;S.err=null
   scope.launch{try{
-   val r=withContext(Dispatchers.Default){val e=Engine(ctx);try{val L=ArrayList<List<Line>>()
-    game.pos.forEachIndexed{i,p->L.add(analyse(e,p));S.prog=(i+1f)/game.pos.size};review(game,L)}finally{e.close()}}
-   S.rev=r}catch(e:Throwable){S.err=e.message?:"Engine failed to start"}finally{S.busy=false}}}
+   val L=withContext(Dispatchers.Default){val e=Engine(ctx);try{val out=ArrayList<List<Line>>()
+    game.pos.forEachIndexed{i,p->out.add(analyse(e,p));S.prog=(i+1f)/game.pos.size};out}finally{e.close()}}
+   S.rev=review(game,L);Lib.put(game,L);if(Cfg.snd)Sfx.play("done",Cfg.vol/100f)}catch(e:Throwable){S.err=e.message?:"Engine failed to start"}finally{S.busy=false}}}
+ CompositionLocalProvider(LocalHaze provides hz){
  MaterialTheme(colorScheme=darkColorScheme()){
   Box(Modifier.fillMaxSize()){
    Aurora()
    Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-    Row(Modifier.fillMaxWidth().glass(24.dp).padding(start=16.dp,end=8.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically){
+    Row(Modifier.fillMaxWidth().glass(24.dp).padding(start=16.dp,end=8.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
      Row(Modifier.weight(1f)){Text("Rook",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.ExtraBold);Text("wise",color=Color(0xFF8FD14F),fontSize=20.sp,fontWeight=FontWeight.ExtraBold)}
-     GBtn("Import"){sheet=true}
+     GBtn("Settings"){sheet=2};GBtn("Import"){sheet=1}
     }
     if(g==null){
      Column(Modifier.fillMaxWidth().glass().padding(22.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
       Text("Review your games",color=Color.White,fontSize=22.sp,fontWeight=FontWeight.ExtraBold)
       Text("Paste a PGN and Stockfish will rate every move, fully offline.",color=MUTED)
-      GBtn("Import a game",true){sheet=true}
+      GBtn("Import a game",true){sheet=1}
      }
     }else{
      BoxWithConstraints(Modifier.fillMaxWidth().glass(28.dp).padding(8.dp)){
-      val s=maxWidth-24.dp-8.dp
+      val bar=if(Cfg.evalbar)32.dp else 0.dp;val s=maxWidth-bar
       Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-       EvalBar(rv?.evals?.get(S.ply)?:0,S.flip,Modifier.width(24.dp).height(s))
-       BoardView(g,S.ply,S.flip,loader,Modifier.size(s)){go(it)}
+       if(Cfg.evalbar)EvalBar(rv?.an?.get(S.ply)?.firstOrNull(),S.flip,Modifier.width(24.dp).height(s))
+       BoardView(g,S.ply,S.flip,loader,rv,Modifier.size(s)){go(it)}
       }
      }
      Dock(S.ply,g.moves.size){go(it)}
      Coach(g,rv,S.ply)
      Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
       Text("${g.white} vs ${g.black}",color=Color.White,fontWeight=FontWeight.Bold)
+      if(rv!=null&&rv.opening.isNotEmpty())Text(rv.opening,color=MUTED,fontSize=13.sp)
       if(S.busy){
        val pg by animateFloatAsState(S.prog,tween(300),label="pg")
        Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(Color(0x59000000))){Box(Modifier.fillMaxWidth(pg).fillMaxHeight().clip(CircleShape).background(Brush.horizontalGradient(listOf(Color(0xFF8FD14F),Color(0xFFC9F690)))))}
@@ -233,11 +310,30 @@ class MainActivity:ComponentActivity(){
       }
       if(S.err!=null)Text(S.err!!,color=Color(0xFFFF8A7C),fontSize=13.sp)
      }
+     if(rv!=null){
+      Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+       Text("Engine lines",color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
+       for(l in rv.an[S.ply].take(Cfg.lines))Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.Top){
+        Text(fmt(l),Modifier.clip(RoundedCornerShape(9.dp)).background(if(l.cp>=0)Color(0xFFE6EEFF) else Color(0x80050A1C)).padding(horizontal=7.dp,vertical=2.dp),color=if(l.cp>=0)Color(0xFF10203A) else Color.White,fontWeight=FontWeight.ExtraBold,fontSize=12.sp)
+        Text(pvText(g.pos[S.ply],l.pv),color=Color(0xFFDBE5FB),fontSize=14.sp)}
+      }
+      val key=rv.mv.indices.filter{rv.mv[it].cls in setOf("brilliant","great","mistake","miss","blunder")}
+      if(key.isNotEmpty())Column(Modifier.fillMaxWidth().glass().padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+       Text("Key moments",color=MUTED,fontWeight=FontWeight.Bold,fontSize=14.sp)
+       Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+        for(i in key){val m=CL.getValue(rv.mv[i].cls)
+         Row(Modifier.clip(RoundedCornerShape(18.dp)).background(Color(0x26FFFFFF)).clickable{go(i+1)}.padding(start=6.dp,end=11.dp,top=5.dp,bottom=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
+          Box(Modifier.size(20.dp).clip(CircleShape).background(Color(m.second)),contentAlignment=Alignment.Center){Text(m.first,color=Color.White,fontSize=10.sp,fontWeight=FontWeight.ExtraBold)}
+          Text("${i/2+1}${if(i%2==0)"." else "…"} ${g.sans[i]}",color=Color.White,fontWeight=FontWeight.Bold,fontSize=13.sp)}}}
+      }
+     }
      Moves(g,rv,S.ply){go(it)}
     }
     Spacer(Modifier.height(8.dp))
    }
-   if(sheet)ImportSheet{sheet=false}
+   if(sheet==1)ImportSheet{sheet=0}
+   if(sheet==2)SettingsSheet{sheet=0}
   }
+ }
  }
 }
