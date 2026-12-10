@@ -67,7 +67,7 @@ class Pos(val b:IntArray,val wtm:Boolean,val castle:Int,val ep:Int,val half:Int,
   val ep2=if(t==1&&Math.abs(m.to-m.from)==16)(m.from+m.to)/2 else -1
   return Pos(n,!wtm,cs,ep2,if(t==1||cap)0 else half+1,full+(if(wtm)0 else 1))
  }
- fun san(m:Mv,lm:List<Mv>=legal()):String{
+ fun san(m:Mv,lm:List<Mv> = legal()):String{
   val p=b[m.from];val t=typ(p);val sb=StringBuilder()
   if(m.flag==2)sb.append("O-O") else if(m.flag==3)sb.append("O-O-O") else{
    val cap=b[m.to]!=0||m.flag==1
